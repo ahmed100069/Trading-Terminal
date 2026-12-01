@@ -5,6 +5,7 @@ import { fetchWatchlist } from "../services/api";
 import { formatMarketPrice } from "../utils/format";
 
 const WATCHLIST_STORAGE_KEY = "trading-platform-watchlist-symbols";
+const WATCHLIST_UPDATED_EVENT = "watchlist-updated";
 
 interface WatchlistPanelProps {
   items: WatchlistItem[];
@@ -26,121 +27,69 @@ export function WatchlistPanel({
   searchQuery,
   searchResults,
   searchLoading,
-  watchlistReady,
-  updatingSymbols = [],
   onSearchQueryChange,
   onSelect,
-  onAddToWatchlist,
-  onRemoveFromWatchlist,
 }: WatchlistPanelProps) {
   const [fallbackItems, setFallbackItems] = useState(items);
   const [fallbackReady, setFallbackReady] = useState(false);
-  const [fallbackUpdatingSymbols, setFallbackUpdatingSymbols] = useState<string[]>([]);
   const [fallbackError, setFallbackError] = useState<string | null>(null);
-  const usesFallbackState = !onAddToWatchlist || !onRemoveFromWatchlist;
-  const displayedItems = usesFallbackState ? fallbackItems : items;
-  const isWatchlistReady = watchlistReady ?? fallbackReady;
-  const activeUpdatingSymbols = watchlistReady === undefined
-    ? fallbackUpdatingSymbols
-    : updatingSymbols;
+  const displayedItems = fallbackItems;
+  const isWatchlistReady = fallbackReady;
   const showSearchSection = searchQuery.trim().length >= 2;
 
   useEffect(() => {
-    if (!usesFallbackState) {
-      setFallbackReady(true);
-      return undefined;
-    }
-
     let cancelled = false;
-    let savedSymbols: unknown;
-    try {
-      const saved = window.localStorage.getItem(WATCHLIST_STORAGE_KEY);
-      if (saved === null) {
-        setFallbackItems(items);
+    async function refreshWatchlist() {
+      let savedSymbols: unknown;
+      try {
+        const saved = window.localStorage.getItem(WATCHLIST_STORAGE_KEY);
+        if (saved === null) {
+          setFallbackItems(items);
+          setFallbackReady(true);
+          return;
+        }
+        savedSymbols = JSON.parse(saved);
+      } catch (storageError) {
+        setFallbackError(storageError instanceof Error ? storageError.message : "Could not read the saved watchlist.");
         setFallbackReady(true);
-        return undefined;
+        return;
       }
-      savedSymbols = JSON.parse(saved);
-    } catch (storageError) {
-      setFallbackError(storageError instanceof Error ? storageError.message : "Could not read the saved watchlist.");
-      setFallbackItems(items);
-      setFallbackReady(true);
-      return undefined;
-    }
 
-    if (!Array.isArray(savedSymbols) || !savedSymbols.every((symbol) => typeof symbol === "string")) {
-      setFallbackError("The saved watchlist is invalid. Add or remove assets to update it.");
-      setFallbackItems(items);
-      setFallbackReady(true);
-      return undefined;
-    }
+      if (!Array.isArray(savedSymbols) || !savedSymbols.every((symbol) => typeof symbol === "string")) {
+        setFallbackError("The saved watchlist is invalid.");
+        setFallbackReady(true);
+        return;
+      }
 
-    const symbols = Array.from(new Set(savedSymbols.map((symbol) => symbol.trim().toUpperCase()).filter(Boolean)));
-    setFallbackReady(false);
-    if (symbols.length === 0) {
-      setFallbackItems([]);
-      setFallbackReady(true);
-      return undefined;
-    }
+      const symbols = Array.from(new Set(savedSymbols.map((symbol) => symbol.trim().toUpperCase()).filter(Boolean)));
+      setFallbackReady(false);
+      if (symbols.length === 0) {
+        setFallbackItems([]);
+        setFallbackError(null);
+        setFallbackReady(true);
+        return;
+      }
 
-    void fetchWatchlist(symbols)
-      .then((savedItems) => {
+      try {
+        const savedItems = await fetchWatchlist(symbols);
         if (!cancelled) setFallbackItems(savedItems);
-      })
-      .catch((loadError: unknown) => {
+        if (!cancelled) setFallbackError(null);
+      } catch (loadError: unknown) {
         if (!cancelled) {
           setFallbackError(loadError instanceof Error ? loadError.message : "Could not load the saved watchlist.");
-          setFallbackItems(items);
         }
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setFallbackReady(true);
-      });
-
-    return () => { cancelled = true; };
-  }, [items, usesFallbackState]);
-
-  function saveFallbackItems(nextItems: WatchlistItem[]) {
-    try {
-      window.localStorage.setItem(
-        WATCHLIST_STORAGE_KEY,
-        JSON.stringify(nextItems.map((item) => item.symbol)),
-      );
-      setFallbackItems(nextItems);
-      setFallbackError(null);
-    } catch (storageError) {
-      setFallbackError(storageError instanceof Error ? storageError.message : "Could not save the watchlist.");
-    }
-  }
-
-  async function addToWatchlist(symbol: string) {
-    if (onAddToWatchlist) {
-      onAddToWatchlist(symbol);
-      return;
-    }
-
-    setFallbackUpdatingSymbols((current) => [...current, symbol]);
-    setFallbackError(null);
-    try {
-      const [item] = await fetchWatchlist([symbol]);
-      if (!item) {
-        throw new Error(`Market data is not available for ${symbol}; it was not added.`);
       }
-      saveFallbackItems([...fallbackItems, item]);
-    } catch (addError) {
-      setFallbackError(addError instanceof Error ? addError.message : `Could not add ${symbol} to the watchlist.`);
-    } finally {
-      setFallbackUpdatingSymbols((current) => current.filter((entry) => entry !== symbol));
     }
-  }
 
-  function removeFromWatchlist(symbol: string) {
-    if (onRemoveFromWatchlist) {
-      onRemoveFromWatchlist(symbol);
-      return;
-    }
-    saveFallbackItems(fallbackItems.filter((item) => item.symbol !== symbol));
-  }
+    void refreshWatchlist();
+    window.addEventListener(WATCHLIST_UPDATED_EVENT, refreshWatchlist);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(WATCHLIST_UPDATED_EVENT, refreshWatchlist);
+    };
+  }, [items]);
 
   return (
     <div className="space-y-4">
@@ -170,15 +119,13 @@ export function WatchlistPanel({
 
           {searchResults.map((item) => {
             const isActive = item.symbol === activeSymbol;
-            const isInWatchlist = displayedItems.some((watchlistItem) => watchlistItem.symbol === item.symbol);
-            const isUpdating = activeUpdatingSymbols.includes(item.symbol);
 
             return (
-              <div key={item.symbol} className="flex items-stretch gap-2">
+              <div key={item.symbol}>
                 <button
                   type="button"
                   onClick={() => onSelect(item.symbol)}
-                  className={`min-w-0 flex-1 rounded-2xl border px-4 py-3 text-left transition ${
+                  className={`w-full rounded-2xl border px-4 py-3 text-left transition ${
                     isActive ? "border-leaf bg-leaf/10" : "border-ink/10 bg-white/55 hover:border-leaf/40"
                   }`}
                 >
@@ -193,26 +140,6 @@ export function WatchlistPanel({
                     </div>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isInWatchlist) {
-                      removeFromWatchlist(item.symbol);
-                    } else {
-                      void addToWatchlist(item.symbol);
-                    }
-                  }}
-                  disabled={isUpdating || !isWatchlistReady}
-                  aria-label={isInWatchlist ? `Remove ${item.symbol} from watchlist` : `Add ${item.symbol} to watchlist`}
-                  title={isInWatchlist ? "Remove from watchlist" : "Add to watchlist"}
-                  className={`min-w-[74px] rounded-xl border px-3 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-55 ${
-                    isInWatchlist
-                      ? "border-ruby/20 bg-white text-ruby-700 hover:border-ruby/40 hover:bg-ruby/5"
-                      : "border-leaf/25 bg-white text-leaf-700 hover:border-leaf"
-                  }`}
-                >
-                  {isInWatchlist ? "Remove" : isUpdating ? "Adding…" : "＋ Add"}
-                </button>
               </div>
             );
           })}
@@ -222,7 +149,7 @@ export function WatchlistPanel({
       <div className="space-y-2">
         <p className="text-xs font-semibold uppercase tracking-[0.18em] text-ink/45">Watchlist</p>
 
-        {fallbackError && usesFallbackState ? (
+        {fallbackError ? (
           <p role="alert" className="text-sm text-ruby-700">{fallbackError}</p>
         ) : null}
 
@@ -235,43 +162,31 @@ export function WatchlistPanel({
         {displayedItems.map((item) => {
           const isActive = item.symbol === activeSymbol;
           const isPositive = item.price_change_percent >= 0;
-          const isUpdating = activeUpdatingSymbols.includes(item.symbol);
 
           return (
-            <div key={item.symbol} className="flex items-stretch gap-2">
-              <button
-                type="button"
-                onClick={() => onSelect(item.symbol)}
-                className={`min-w-0 flex-1 rounded-2xl border px-4 py-3 text-left transition ${
-                  isActive ? "border-leaf bg-leaf/10" : "border-ink/10 bg-white/55 hover:border-leaf/40"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-semibold text-ink">{item.symbol}</p>
-                    <p className="mt-1 truncate text-xs tracking-[0.04em] text-ink/50">{item.display_name ?? item.market}</p>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <p className="font-semibold text-ink">{formatMarketPrice(item.last_price, item.symbol)}</p>
-                    <p className={`mt-1 text-sm font-medium ${isPositive ? "text-emerald-700" : "text-ruby-700"}`}>
-                      {isPositive ? "+" : ""}
-                      {item.price_change_percent.toFixed(2)}%
-                    </p>
-                    <p className="mt-1 text-[11px] uppercase tracking-[0.18em] text-ink/40">{item.market}</p>
-                  </div>
+            <button
+              key={item.symbol}
+              type="button"
+              onClick={() => onSelect(item.symbol)}
+              className={`w-full rounded-2xl border px-4 py-3 text-left transition ${
+                isActive ? "border-leaf bg-leaf/10" : "border-ink/10 bg-white/55 hover:border-leaf/40"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="font-semibold text-ink">{item.symbol}</p>
+                  <p className="mt-1 truncate text-xs tracking-[0.04em] text-ink/50">{item.display_name ?? item.market}</p>
                 </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => removeFromWatchlist(item.symbol)}
-                disabled={isUpdating}
-                aria-label={`Remove ${item.symbol} from watchlist`}
-                title="Remove from watchlist"
-                className="shrink-0 rounded-xl border border-ink/10 bg-white/70 px-2.5 text-[11px] font-semibold text-ruby-700 transition hover:border-ruby/35 hover:bg-ruby/5 disabled:cursor-wait disabled:opacity-50"
-              >
-                Remove
-              </button>
-            </div>
+                <div className="shrink-0 text-right">
+                  <p className="font-semibold text-ink">{formatMarketPrice(item.last_price, item.symbol)}</p>
+                  <p className={`mt-1 text-sm font-medium ${isPositive ? "text-emerald-700" : "text-ruby-700"}`}>
+                    {isPositive ? "+" : ""}
+                    {item.price_change_percent.toFixed(2)}%
+                  </p>
+                  <p className="mt-1 text-[11px] uppercase tracking-[0.18em] text-ink/40">{item.market}</p>
+                </div>
+              </div>
+            </button>
           );
         })}
       </div>

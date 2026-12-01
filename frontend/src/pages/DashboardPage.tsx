@@ -8,6 +8,7 @@ import { Panel } from "../components/Panel";
 import { RiskAnalysisPanel } from "../components/RiskAnalysisPanel";
 import { SystemHealthPanel } from "../components/SystemHealthPanel";
 import { WatchlistPanel } from "../components/WatchlistPanel";
+import { WatchlistBookmarkButton } from "../components/WatchlistBookmarkButton";
 import { formatIndianDateTime, formatMarketPrice, formatRupees } from "../utils/format";
 import {
   executeManualPaperTrade,
@@ -795,7 +796,11 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
         </Panel>
 
         <div className="space-y-6">
-          <Panel title={`${filters.symbol} Chart`} subtitle={`Candles are loaded from ${summary?.market.market ?? "the active market feed"} for the selected asset.`}>
+          <Panel
+            title={`${filters.symbol} Chart`}
+            subtitle={`Candles are loaded from ${summary?.market.market ?? "the active market feed"} for the selected asset.`}
+            headerAction={<WatchlistBookmarkButton symbol={filters.symbol} />}
+          >
             <div className="mb-5 flex flex-col gap-4 rounded-3xl border border-ink/10 bg-sand/55 p-5 lg:flex-row lg:items-end lg:justify-between">
               <div>
                 <p className="text-sm font-semibold uppercase tracking-[0.2em] text-ink/50">Latest Price</p>
