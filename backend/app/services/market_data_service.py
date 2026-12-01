@@ -536,34 +536,40 @@ class MarketDataService:
         cache_ttl = 15.0 if interval in {"1m", "5m", "15m"} else 60.0 if interval in {"1h", "1d"} else 300.0
         if cached and time() - cached[0] < cache_ttl:
             return cached[1]
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}"
         last_error: Exception | None = None
 
-        for attempt in range(2):
-            try:
-                response = _YAHOO_CLIENT.get(
-                    url,
-                    params={"range": range_value, "interval": interval},
-                )
-                response.raise_for_status()
-                payload = response.json()
+        for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+            url = f"https://{host}/v8/finance/chart/{yahoo_symbol}"
+            for attempt in range(2):
+                try:
+                    response = _YAHOO_CLIENT.get(
+                        url,
+                        params={"range": range_value, "interval": interval},
+                    )
+                    response.raise_for_status()
+                    payload = response.json()
 
-                chart = payload.get("chart") or {}
-                if chart.get("error"):
-                    raise ValueError(str(chart["error"].get("description") or chart["error"]))
-                if not chart.get("result"):
-                    raise ValueError(f"No equity market data was returned for symbol '{symbol}'.")
-                self._yahoo_cache[cache_key] = (time(), payload)
-                if len(self._yahoo_cache) > 256:
-                    self._yahoo_cache = {
-                        key: value for key, value in self._yahoo_cache.items()
-                        if time() - value[0] < 3600
-                    }
-                return payload
-            except (httpx.HTTPError, ValueError) as exc:
-                last_error = exc
-                if attempt == 1:
-                    break
+                    chart = payload.get("chart") or {}
+                    if chart.get("error"):
+                        raise ValueError(str(chart["error"].get("description") or chart["error"]))
+                    if not chart.get("result"):
+                        raise ValueError(f"No equity market data was returned for symbol '{symbol}'.")
+                    self._yahoo_cache[cache_key] = (time(), payload)
+                    if len(self._yahoo_cache) > 256:
+                        self._yahoo_cache = {
+                            key: value for key, value in self._yahoo_cache.items()
+                            if time() - value[0] < 3600
+                        }
+                    return payload
+                except (httpx.HTTPError, ValueError) as exc:
+                    last_error = exc
+
+        # Keep the terminal usable for a short period after an upstream outage.
+        # Intraday and daily data receive separate freshness windows.
+        if cached:
+            stale_window = 3600.0 if interval in {"1m", "5m", "15m", "1h"} else 86400.0
+            if time() - cached[0] < stale_window:
+                return cached[1]
 
         raise ValueError(f"Could not reach the equity market feed for symbol '{symbol}'.") from last_error
 
