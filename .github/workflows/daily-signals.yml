@@ -1,0 +1,32 @@
+name: Daily signal scan
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: daily-signal-scan
+  cancel-in-progress: false
+
+jobs:
+  trigger-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger the backend scan
+        env:
+          SIGNALS_CRON_SECRET: ${{ secrets.SIGNALS_CRON_SECRET }}
+          SIGNALS_SCAN_URL: https://trading-terminal-3-ufj7.onrender.com/api/signals/scheduled-scan
+        run: |
+          set -eu
+          if [ -z "$SIGNALS_CRON_SECRET" ]; then
+            echo "::error::Add the SIGNALS_CRON_SECRET repository secret before enabling this workflow."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            --retry 5 --retry-connrefused --retry-all-errors --retry-delay 15 \
+            --max-time 120 --request POST "$SIGNALS_SCAN_URL" \
+            --header "Authorization: Bearer $SIGNALS_CRON_SECRET"

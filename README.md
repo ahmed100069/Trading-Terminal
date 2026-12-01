@@ -80,10 +80,13 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 
 ### Daily signals
 - Daily scan of NSE/BSE instruments in the latest TejHQ bhavcopy and Binance Spot symbols currently trading.
-- BUY/SELL require aligned 20/50-day trend, 20-day momentum, and 14-day RSI checks; otherwise the result is WAIT or INSUFFICIENT_DATA.
-- Every result includes its data date, source, and indicator evidence. Failed requests and symbols without usable history remain visible.
-- The first scan runs when the Signals page is opened; the free web service does not promise a background daily schedule.
+- The backend ranks up to 10 BUY and informational short candidates by directional agreement: STRONG (3/3 checks), MILD (2/3), and WEAK (1/3). No candidate is forced when none qualify; these tiers are rule alignment, not a probability of profit.
+- Each candidate includes a previous-close entry zone and trigger, an ATR-based stop, and 1R/2R target levels. These are planning references, not guaranteed fills or orders.
+- A GitHub Actions workflow triggers the backend daily at 08:30 IST. GitHub-hosted schedule timing is best-effort; the scan itself runs and persists on the authenticated backend, whether or not a user opens the app.
+- Configure the same private `SIGNALS_CRON_SECRET` value as a Render backend environment variable and a GitHub Actions repository secret. Never put the secret in source code.
+- The Signals page can still request a scan if the saved result is stale, and shows provider freshness, scanned coverage, and failed symbols.
 - No signal automatically creates a paper or live order. The endpoint and paper-trading APIs remain authenticated.
+- SELL candidates are informational short ideas only; the app does not open short positions, and the Binance provider is spot-only.
 - TejHQ states its exchange data is free for personal/research use; its code's MIT license does not license the underlying data or grant redistribution rights. Do not expose this feed as a public/commercial data service without exchange permission.
 - Yahoo/yfinance is an optional, rate-limited fallback, disabled by default. Enable `YFINANCE_FALLBACK_ENABLED=true` only for personal use consistent with Yahoo's current terms.
 
@@ -118,6 +121,7 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 - `GET /api/dashboard/summary` (includes AI outlook, risk proxies, and observed system health)
 - `GET /api/signals/latest` (authenticated, includes provider timestamps, results, and failures)
 - `POST /api/signals/scan` (authenticated, starts or returns the current once-per-day scan)
+- `POST /api/signals/scheduled-scan` (requires the configured `SIGNALS_CRON_SECRET`; used by the daily scheduled workflow)
 
 ## Project Structure
 

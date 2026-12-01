@@ -1,4 +1,5 @@
 export type SignalAction = "BUY" | "SELL" | "WAIT" | "INSUFFICIENT_DATA";
+export type SignalStrength = "STRONG" | "MILD" | "WEAK";
 
 export interface SignalEvidence {
   moving_average_trend: "UP" | "DOWN" | "FLAT";
@@ -8,17 +9,30 @@ export interface SignalEvidence {
   explanation: string;
 }
 
+export interface SignalTradePlan {
+  entry_zone_low: number;
+  entry_trigger: number;
+  entry_zone_high: number;
+  stop_loss: number;
+  target_1: number;
+  target_2: number;
+  method: string;
+}
+
 export interface TradingSignal {
   symbol: string;
   display_name: string;
   market: string;
   asset_class: "equity" | "crypto";
   action: SignalAction;
+  rank?: number | null;
+  strength?: SignalStrength | null;
   price: number | null;
   quote_currency: string;
   data_as_of: string | null;
   data_source: string;
   evidence: SignalEvidence | null;
+  trade_plan?: SignalTradePlan | null;
   status_reason: string | null;
 }
 
@@ -44,6 +58,7 @@ export interface FailedSymbol {
 export interface SignalScan {
   id: number;
   status: "queued" | "running" | "completed" | "completed_with_errors" | "failed";
+  strategy_version: number;
   started_at: string;
   completed_at: string | null;
   total_symbols: number;

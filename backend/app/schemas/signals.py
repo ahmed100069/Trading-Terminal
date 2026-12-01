@@ -14,17 +14,30 @@ class SignalEvidence(BaseModel):
     explanation: str
 
 
+class SignalTradePlan(BaseModel):
+    entry_zone_low: float
+    entry_trigger: float
+    entry_zone_high: float
+    stop_loss: float
+    target_1: float
+    target_2: float
+    method: str
+
+
 class TradingSignal(BaseModel):
     symbol: str
     display_name: str
     market: str
     asset_class: Literal["equity", "crypto"]
     action: Literal["BUY", "SELL", "WAIT", "INSUFFICIENT_DATA"]
+    rank: int | None = None
+    strength: Literal["STRONG", "MILD", "WEAK"] | None = None
     price: float | None
     quote_currency: str
     data_as_of: str | None
     data_source: str
     evidence: SignalEvidence | None
+    trade_plan: SignalTradePlan | None = None
     status_reason: str | None = None
 
 
@@ -50,6 +63,7 @@ class FailedSymbol(BaseModel):
 class SignalScanResponse(BaseModel):
     id: int
     status: Literal["queued", "running", "completed", "completed_with_errors", "failed"]
+    strategy_version: int
     started_at: datetime
     completed_at: datetime | None
     total_symbols: int

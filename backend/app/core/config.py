@@ -46,6 +46,7 @@ class Settings:
     binance_rest_base_url: str = os.getenv("BINANCE_REST_BASE_URL", "https://data-api.binance.vision")
     kraken_rest_base_url: str = os.getenv("KRAKEN_REST_BASE_URL", "https://api.kraken.com")
     yfinance_fallback_enabled: bool = os.getenv("YFINANCE_FALLBACK_ENABLED", "false").lower() == "true"
+    signals_cron_secret: str = os.getenv("SIGNALS_CRON_SECRET", "")
     default_symbol: str = os.getenv("DEFAULT_SYMBOL", "BTCUSDT")
     default_watchlist: list[str] = field(
         default_factory=lambda: _split_csv(

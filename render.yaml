@@ -15,5 +15,7 @@ services:
         value: https://data-api.binance.vision
       - key: YFINANCE_FALLBACK_ENABLED
         value: "false"
+      - key: SIGNALS_CRON_SECRET
+        sync: false
       - key: DATABASE_URL
         sync: false

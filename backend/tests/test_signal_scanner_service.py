@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
+from app.models.signal_scan import SignalScanRun
 from app.services.market_data_providers import (
     AssetHistory,
     BinancePublicProvider,
@@ -48,9 +51,13 @@ def test_daily_signal_requires_aligned_trend_momentum_and_rsi() -> None:
     sell = scanner._score_history(_history(falling, "TEST.BO"))
 
     assert buy.action == "BUY"
+    assert buy.strength == "STRONG"
     assert buy.evidence is not None
     assert buy.evidence.alignment_score_pct == 100
     assert sell.action == "SELL"
+    assert sell.strength == "STRONG"
+    assert sell.trade_plan is not None
+    assert sell.trade_plan.target_2 < sell.trade_plan.entry_trigger < sell.trade_plan.stop_loss
 
 
 def test_daily_signal_abstains_when_history_is_too_short() -> None:
@@ -59,6 +66,68 @@ def test_daily_signal_abstains_when_history_is_too_short() -> None:
     assert result.action == "INSUFFICIENT_DATA"
     assert result.price is None
     assert "50 are required" in (result.status_reason or "")
+
+
+def test_daily_signal_labels_partial_alignment_and_builds_trade_levels() -> None:
+    rising = [100.0 + index for index in range(60)]
+
+    result = SignalScannerService()._score_history(_history(rising))
+
+    assert result.action == "BUY"
+    assert result.strength == "MILD"
+    assert result.evidence is not None
+    assert result.evidence.alignment_score_pct == 67
+    assert result.trade_plan is not None
+    assert result.trade_plan.entry_zone_low <= result.price <= result.trade_plan.entry_zone_high
+    assert result.trade_plan.stop_loss < result.trade_plan.entry_trigger
+    assert result.trade_plan.target_1 > result.trade_plan.entry_trigger
+    assert result.trade_plan.target_2 > result.trade_plan.target_1
+
+
+def test_ranked_daily_shortlist_is_capped_and_does_not_force_candidates() -> None:
+    scanner = SignalScannerService()
+    rising = [100.0 + 0.1 * index + (0.4 if index % 2 else 0) for index in range(60)]
+    candidates = [
+        scanner._score_history(_history(rising, f"TEST{index}.NS")).model_dump(mode="json")
+        for index in range(12)
+    ]
+
+    ranked = scanner._rank_candidates(candidates)
+    no_setups = scanner._rank_candidates(
+        [scanner._score_history(_history([100.0] * 60)).model_dump(mode="json")]
+    )
+
+    assert len(ranked) == 10
+    assert [signal["rank"] for signal in ranked] == list(range(1, 11))
+    assert no_setups == []
+
+
+def test_daily_scan_uses_ist_calendar_day_not_elapsed_24_hours(tmp_path) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'daily-scan.db'}")
+    SignalScanRun.__table__.create(bind=engine)
+    ist = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist)
+    previous_day_late = datetime.combine(
+        now_ist.date() - timedelta(days=1),
+        time(23, 59),
+        tzinfo=ist,
+    )
+    with Session(engine) as db:
+        db.add(
+            SignalScanRun(
+                status="completed",
+                strategy_version=2,
+                started_at=previous_day_late.replace(tzinfo=None),
+                completed_at=previous_day_late.astimezone(timezone.utc).replace(tzinfo=None),
+            )
+        )
+        db.commit()
+
+        run, should_start = SignalScannerService().request_daily_scan(db)
+
+    assert should_start is True
+    assert run.id == 2
+    engine.dispose()
 
 
 def test_tej_provider_loads_only_latest_bhavcopy_equity_series(monkeypatch, tmp_path) -> None:

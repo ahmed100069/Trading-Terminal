@@ -50,6 +50,7 @@ def create_database() -> None:
             "review_note": "VARCHAR(1000)",
         },
         "alert_events": {"user_id": "VARCHAR(255)"},
+        "signal_scan_runs": {"strategy_version": "INTEGER NOT NULL DEFAULT 1"},
     }
     for table_name, columns in required_columns.items():
         existing_columns = {column["name"] for column in inspect(engine).get_columns(table_name)}
