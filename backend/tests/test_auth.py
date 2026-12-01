@@ -67,6 +67,7 @@ def test_auth_fails_closed_without_backend_configuration(monkeypatch) -> None:
         ("get", "/api/paper-trading/positions", None),
         ("get", "/api/paper-trading/trades", None),
         ("get", "/api/paper-trading/alerts", None),
+        ("get", "/api/signals/latest", None),
         ("post", "/api/paper-trading/manual", {"symbol": "BTCUSDT", "strategy": "momentum", "action": "BUY", "quantity": 1}),
         ("post", "/api/paper-trading/sync", {"symbols": ["BTCUSDT"], "strategy": "momentum"}),
     ],

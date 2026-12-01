@@ -25,11 +25,15 @@ class PaperPosition(Base):
     entry_price: Mapped[float] = mapped_column(Float)
     current_price: Mapped[float] = mapped_column(Float)
     risk_budget_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    planned_stop_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    planned_target_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    planned_risk_amount: Mapped[float | None] = mapped_column(Float, nullable=True)
     entry_date: Mapped[date] = mapped_column(Date)
     exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     exit_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     realized_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
     notes: Mapped[str | None] = mapped_column(String(250), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,

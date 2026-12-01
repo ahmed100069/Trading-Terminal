@@ -14,6 +14,7 @@ from app.schemas.trading import (
     PaperTradingRequest,
     PaperTradingResponse,
     StrategyName,
+    TradeReviewRequest,
 )
 from app.services.paper_trading_service import PaperTradingService
 
@@ -55,6 +56,28 @@ def get_positions(
     current_user: AuthenticatedUser = Depends(require_authenticated_user),
 ) -> list[PaperPositionResponse]:
     return paper_trading_service.get_positions(db=db, user_id=current_user.id, symbol=symbol, strategy=strategy)
+
+
+@router.patch("/positions/{position_id}/review", response_model=PaperPositionResponse)
+def update_position_review(
+    position_id: int,
+    request: TradeReviewRequest,
+    db: Session = Depends(get_db),
+    current_user: AuthenticatedUser = Depends(require_authenticated_user),
+) -> PaperPositionResponse:
+    try:
+        position = paper_trading_service.update_position_review(
+            db=db,
+            user_id=current_user.id,
+            position_id=position_id,
+            review_note=request.review_note,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if position is None:
+        raise HTTPException(status_code=404, detail="Paper position not found.")
+    return position
 
 
 @router.get("/trades", response_model=list[PaperTradeResponse])

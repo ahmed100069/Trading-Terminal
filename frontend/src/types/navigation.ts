@@ -1,6 +1,7 @@
 export const TERMINAL_SECTIONS = [
   "overview",
   "markets",
+  "signals",
   "ai",
   "risk",
   "alerts",
@@ -19,6 +20,7 @@ export type ApplicationRoute =
 export const TERMINAL_SECTION_LABELS: Record<TerminalSection, string> = {
   overview: "Overview",
   markets: "Markets & Chart",
+  signals: "Signals",
   ai: "AI Intelligence",
   risk: "Risk",
   alerts: "Alerts",

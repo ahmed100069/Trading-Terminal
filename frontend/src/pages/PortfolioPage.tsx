@@ -3,9 +3,14 @@ import { useEffect, useState } from "react";
 import { MetricCard } from "../components/MetricCard";
 import { Panel } from "../components/Panel";
 import { TradesTable } from "../components/TradesTable";
-import { fetchMarketOverview, fetchPaperPositions, fetchPaperTrades } from "../services/api";
+import {
+  fetchMarketOverview,
+  fetchPaperPositions,
+  fetchPaperTrades,
+  updatePaperPositionReview,
+} from "../services/api";
 import type { MarketOverview, PaperPosition, PaperTrade } from "../types/trading";
-import { formatIndianDate, formatIndianDateTime, formatRupees } from "../utils/format";
+import { formatIndianDate, formatIndianDateTime, formatMarketPrice, formatRupees } from "../utils/format";
 
 interface PortfolioLedgerRow {
   id: number;
@@ -25,6 +30,10 @@ interface PortfolioLedgerRow {
   unrealizedPnl: number;
   totalPnl: number;
   pnlPercent: number | null;
+  plannedStopPrice: number | null;
+  plannedTargetPrice: number | null;
+  plannedRiskAmount: number | null;
+  reviewNote: string | null;
 }
 
 interface PortfolioFilters {
@@ -51,6 +60,14 @@ function formatPercent(value: number | null): string {
   }
 
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
+
+function formatAmountForSymbol(symbol: string, value: number): string {
+  if (symbol.endsWith(".NS") || symbol.endsWith(".BO")) {
+    return formatRupees(value);
+  }
+  const quoteCurrency = ["USDT", "USDC", "BTC", "ETH"].find((currency) => symbol.endsWith(currency)) ?? "quote units";
+  return `${quoteCurrency} ${value.toFixed(2)}`;
 }
 
 function loadPersistedPortfolioFilters(): PortfolioFilters {
@@ -126,6 +143,10 @@ function buildLedgerRows(positions: PaperPosition[], trades: PaperTrade[], liveP
       unrealizedPnl,
       totalPnl,
       pnlPercent,
+      plannedStopPrice: position.planned_stop_price ?? null,
+      plannedTargetPrice: position.planned_target_price ?? null,
+      plannedRiskAmount: position.planned_risk_amount ?? null,
+      reviewNote: position.review_note ?? null,
     };
   }).sort((left, right) => new Date(right.boughtOn).getTime() - new Date(left.boughtOn).getTime());
 }
@@ -140,6 +161,28 @@ export function PortfolioPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastRefreshAt, setLastRefreshAt] = useState<string | null>(null);
+  const [reviewDrafts, setReviewDrafts] = useState<Record<number, string>>({});
+  const [savingReviewId, setSavingReviewId] = useState<number | null>(null);
+  const [reviewSavedMessage, setReviewSavedMessage] = useState<string | null>(null);
+
+  async function saveReview(positionId: number, currentReview: string | null) {
+    const reviewNote = reviewDrafts[positionId] ?? currentReview ?? "";
+    setSavingReviewId(positionId);
+    setReviewSavedMessage(null);
+    setError(null);
+    try {
+      const updatedPosition = await updatePaperPositionReview(positionId, reviewNote);
+      setPositions((current) => current.map((position) => (
+        position.id === positionId ? updatedPosition : position
+      )));
+      setReviewDrafts((current) => ({ ...current, [positionId]: updatedPosition.review_note ?? "" }));
+      setReviewSavedMessage("Trade review saved.");
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Unable to save the trade review.");
+    } finally {
+      setSavingReviewId(null);
+    }
+  }
 
   async function loadPortfolio(showLoader = false) {
     if (showLoader) {
@@ -293,6 +336,7 @@ export function PortfolioPage() {
       </section>
 
       {error ? <p className="mb-4 text-sm font-medium text-ruby-700">{error}</p> : null}
+      {reviewSavedMessage ? <p role="status" className="mb-4 text-sm font-medium text-leaf-700">{reviewSavedMessage}</p> : null}
 
       <section className="mb-6">
         <Panel title="Filters" subtitle="Slice the lifetime portfolio by asset, strategy, position status, or profitability.">
@@ -342,12 +386,15 @@ export function PortfolioPage() {
         <MetricCard title="Win Rate" value={`${winRate.toFixed(1)}%`} subtitle={`${winningClosedRows.length} winners across ${closedRows.length} closed positions.`} tone={winRate >= 50 ? "positive" : "neutral"} />
       </section>
 
-      <section className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <MetricCard title="Capital Deployed" value={formatRupees(totalBuyValue)} subtitle="Gross value of all filtered BUY trades." />
-        <MetricCard title="Capital Recovered" value={formatRupees(totalSellValue)} subtitle="Gross value of all filtered SELL trades." />
-        <MetricCard title="Best Trade" value={bestTrade ? `${bestTrade.symbol} ${formatRupees(bestTrade.totalPnl)}` : "-"} subtitle={bestTrade ? `Closed on ${formatShortDate(bestTrade.soldOn)}` : "No closed trade available yet."} tone={bestTrade && bestTrade.totalPnl >= 0 ? "positive" : "neutral"} />
-        <MetricCard title="Worst Trade" value={worstTrade ? `${worstTrade.symbol} ${formatRupees(worstTrade.totalPnl)}` : "-"} subtitle={worstTrade ? `Closed on ${formatShortDate(worstTrade.soldOn)}` : "No closed trade available yet."} tone={worstTrade && worstTrade.totalPnl < 0 ? "negative" : "neutral"} />
-      </section>
+      <details className="mt-4 rounded-2xl border border-ink/10 bg-white/55 px-4 py-3">
+        <summary className="cursor-pointer text-sm font-semibold text-ink/75">More portfolio stats</summary>
+        <section className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <MetricCard title="Capital Deployed" value={formatRupees(totalBuyValue)} subtitle="Gross value of all filtered BUY trades." />
+          <MetricCard title="Capital Recovered" value={formatRupees(totalSellValue)} subtitle="Gross value of all filtered SELL trades." />
+          <MetricCard title="Best Trade" value={bestTrade ? `${bestTrade.symbol} ${formatRupees(bestTrade.totalPnl)}` : "-"} subtitle={bestTrade ? `Closed on ${formatShortDate(bestTrade.soldOn)}` : "No closed trade available yet."} tone={bestTrade && bestTrade.totalPnl >= 0 ? "positive" : "neutral"} />
+          <MetricCard title="Worst Trade" value={worstTrade ? `${worstTrade.symbol} ${formatRupees(worstTrade.totalPnl)}` : "-"} subtitle={worstTrade ? `Closed on ${formatShortDate(worstTrade.soldOn)}` : "No closed trade available yet."} tone={worstTrade && worstTrade.totalPnl < 0 ? "negative" : "neutral"} />
+        </section>
+      </details>
 
       <section className="mt-6">
         <Panel title="Portfolio Ledger" subtitle="Broker-style ledger with average cost, remaining quantity, live open pricing, realized sell accounting, and percent-wise P&amp;L for each trade.">
@@ -367,6 +414,7 @@ export function PortfolioPage() {
                     <th className="pb-3 pr-4 font-medium">Open</th>
                     <th className="pb-3 pr-4 font-medium">P&amp;L %</th>
                     <th className="pb-3 font-medium">Status</th>
+                    <th className="pb-3 pl-4 font-medium">Plan / Review</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -398,6 +446,47 @@ export function PortfolioPage() {
                         <td className="py-3">
                           <span className={`rounded-full px-3 py-1 text-xs font-semibold ${row.status === "OPEN" ? "bg-blue-50 text-blue-700" : "bg-emerald-50 text-emerald-700"}`}>{row.status}</span>
                           {row.status === "OPEN" ? <span className="ml-2 rounded-full bg-white/80 px-2 py-1 text-[11px] font-semibold tracking-[0.15em] text-ink/55">LIVE</span> : null}
+                        </td>
+                        <td className="min-w-40 py-3 pl-4">
+                          {row.status === "OPEN" ? (
+                            <details>
+                              <summary className="cursor-pointer text-xs font-semibold text-ink/65">View plan</summary>
+                              <div className="mt-2 space-y-1 text-xs text-ink/65">
+                                <p>Stop: {row.plannedStopPrice === null ? "Not set" : formatMarketPrice(row.plannedStopPrice, row.symbol)}</p>
+                                <p>Target: {row.plannedTargetPrice === null ? "Not set" : formatMarketPrice(row.plannedTargetPrice, row.symbol)}</p>
+                                <p>Planned risk: {row.plannedRiskAmount === null ? "Not set" : formatAmountForSymbol(row.symbol, row.plannedRiskAmount)}</p>
+                              </div>
+                            </details>
+                          ) : (
+                            <details>
+                              <summary className="cursor-pointer text-xs font-semibold text-ink/65">
+                                {row.reviewNote ? "View / edit review" : "Add review"}
+                              </summary>
+                              <div className="mt-2 min-w-56 space-y-2">
+                                <textarea
+                                  aria-label={`Review for ${row.symbol} position`}
+                                  rows={2}
+                                  maxLength={1000}
+                                  value={reviewDrafts[row.id] ?? row.reviewNote ?? ""}
+                                  onChange={(event) => {
+                                    const value = event.target.value;
+                                    setReviewDrafts((current) => ({ ...current, [row.id]: value }));
+                                    setReviewSavedMessage(null);
+                                  }}
+                                  className="w-full rounded-xl border border-ink/10 bg-white px-3 py-2 text-xs outline-none transition focus:border-leaf"
+                                  placeholder="What went to plan? What would you change?"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void saveReview(row.id, row.reviewNote)}
+                                  disabled={savingReviewId === row.id}
+                                  className="rounded-full border border-leaf/30 bg-sage px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-leaf disabled:cursor-wait disabled:opacity-60"
+                                >
+                                  {savingReviewId === row.id ? "Saving…" : "Save review"}
+                                </button>
+                              </div>
+                            </details>
+                          )}
                         </td>
                       </tr>
                     );

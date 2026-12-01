@@ -15,6 +15,7 @@ import {
 
 const DashboardPage = lazy(() => import("./pages/DashboardPage").then(({ DashboardPage: page }) => ({ default: page })));
 const PortfolioPage = lazy(() => import("./pages/PortfolioPage").then(({ PortfolioPage: page }) => ({ default: page })));
+const SignalsPage = lazy(() => import("./pages/SignalsPage").then(({ SignalsPage: page }) => ({ default: page })));
 
 function App() {
   const { status, isSessionStale } = useAuth();
@@ -140,8 +141,10 @@ function App() {
           <Suspense fallback={<main role="status" className="grid min-h-[50vh] place-items-center text-sm text-ink/60">Loading workspace…</main>}>
             {route.kind === "app" && route.section === "portfolio" ? (
               <PortfolioPage />
+            ) : route.kind === "app" && route.section === "signals" ? (
+              <SignalsPage />
             ) : (
-              <DashboardPage section={route.kind === "app" && route.section !== "portfolio" ? route.section : "overview"} onNavigate={navigate} />
+              <DashboardPage section={route.kind === "app" && route.section !== "portfolio" && route.section !== "signals" ? route.section : "overview"} onNavigate={navigate} />
             )}
           </Suspense>
         </div>

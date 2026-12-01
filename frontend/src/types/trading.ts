@@ -193,12 +193,16 @@ export interface PaperPosition {
   entry_price: number;
   current_price: number;
   risk_budget_amount?: number | null;
+  planned_stop_price?: number | null;
+  planned_target_price?: number | null;
+  planned_risk_amount?: number | null;
   entry_date: string;
   exit_price?: number | null;
   exit_date?: string | null;
   realized_pnl?: number | null;
   unrealized_pnl: number;
   notes?: string | null;
+  review_note?: string | null;
 }
 
 export interface PaperTrade {
@@ -293,7 +297,13 @@ export interface ManualPaperTradeRequest {
   action: ManualTradeAction;
   quantity?: number;
   risk_budget_amount: number;
+  stop_price?: number;
+  target_price?: number;
   note?: string;
+}
+
+export interface TradeReviewRequest {
+  review_note: string;
 }
 
 export interface ManualPaperTradeResponse {

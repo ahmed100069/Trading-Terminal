@@ -37,6 +37,7 @@ const AI_REFRESH_MS = 300000;
 const AI_SYNC_ENTRY_THRESHOLD = 80;
 const PRACTICE_STRESS_MOVE_PCT = 2;
 const DASHBOARD_SETTINGS_STORAGE_KEY = "trading-platform-dashboard-settings";
+const WATCHLIST_STORAGE_KEY = "trading-platform-watchlist-symbols";
 const AIPredictionPanel = lazy(() => import("../components/AIPredictionPanel").then(({ AIPredictionPanel: panel }) => ({ default: panel })));
 const EquityCurveChart = lazy(() => import("../components/EquityCurveChart").then(({ EquityCurveChart: chart }) => ({ default: chart })));
 const LiveCandlestickChart = lazy(() => import("../components/LiveCandlestickChart").then(({ LiveCandlestickChart: chart }) => ({ default: chart })));
@@ -124,6 +125,33 @@ function loadPersistedDashboardSettings(): PersistedDashboardSettings {
   }
 }
 
+function loadPersistedWatchlistSymbols(): string[] | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  try {
+    const raw = window.localStorage.getItem(WATCHLIST_STORAGE_KEY);
+    if (raw === null) {
+      return null;
+    }
+
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return null;
+    }
+
+    return Array.from(new Set(
+      parsed
+        .filter((symbol): symbol is string => typeof symbol === "string")
+        .map((symbol) => symbol.trim().toUpperCase())
+        .filter(Boolean),
+    ));
+  } catch {
+    return null;
+  }
+}
+
 const initialFilters: DashboardQuery = {
   symbol: "BTCUSDT",
   strategy: "momentum",
@@ -133,7 +161,7 @@ const initialFilters: DashboardQuery = {
 };
 
 interface DashboardPageProps {
-  section: Exclude<TerminalSection, "portfolio">;
+  section: Exclude<TerminalSection, "portfolio" | "signals">;
   onNavigate: (section: TerminalSection) => void;
 }
 
@@ -145,13 +173,20 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
   const [marketSession, setMarketSession] = useState<MarketSession | null>(null);
   const [marketSessionError, setMarketSessionError] = useState<string | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
+  const [watchlistSymbols, setWatchlistSymbols] = useState<string[] | null>(loadPersistedWatchlistSymbols);
+  const [watchlistReady, setWatchlistReady] = useState(false);
+  const [watchlistUpdatingSymbols, setWatchlistUpdatingSymbols] = useState<string[]>([]);
   const [candles, setCandles] = useState<Candle[]>([]);
   const [chartInspection, setChartInspection] = useState<ChartInspection | null>(null);
   const [chartStreamStatus, setChartStreamStatus] = useState<ChartStreamStatus>("CONNECTING");
+  const [chartError, setChartError] = useState<string | null>(null);
+  const [chartReload, setChartReload] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<AssetSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [tradeQuantity, setTradeQuantity] = useState(persistedSettings.tradeQuantity);
+  const [plannedStopPrice, setPlannedStopPrice] = useState("");
+  const [plannedTargetPrice, setPlannedTargetPrice] = useState("");
   const [syncQuantityOverride, setSyncQuantityOverride] = useState(persistedSettings.syncQuantityOverride);
   const [maxPracticeLoss, setMaxPracticeLoss] = useState(persistedSettings.maxPracticeLoss);
   const [tradeReview, setTradeReview] = useState<string | null>(null);
@@ -165,6 +200,10 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
   const [actionFeed, setActionFeed] = useState<ActionFeedEntry[]>([]);
 
   function pushActionFeed(messageText: string, tone: ActionFeedEntry["tone"]) {
+    if (tone !== "info") {
+      return;
+    }
+
     setActionFeed((current) => [
       {
         id: Date.now() + current.length,
@@ -195,29 +234,47 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
   }, [message]);
 
   useEffect(() => {
-    async function loadInitialData() {
-      try {
-        const [dashboard, watchlistItems] = await Promise.all([
-          fetchDashboardSummary(persistedSettings.filters),
-          fetchWatchlist().catch(() => {
-            setError("Watchlist data is temporarily unavailable; market analysis remains available.");
-            return [];
-          }),
-        ]);
-
+    let cancelled = false;
+    fetchDashboardSummary(persistedSettings.filters)
+      .then((dashboard) => {
+        if (cancelled) return;
         setSummary(dashboard);
-        setWatchlist(watchlistItems);
         setLivePrice(dashboard.market.last_price);
-      } catch (loadError) {
+      })
+      .catch((loadError: unknown) => {
+        if (cancelled) return;
         setError(loadError instanceof Error ? loadError.message : "Failed to load terminal data.");
         pushActionFeed(loadError instanceof Error ? loadError.message : "Failed to load terminal data.", "error");
-      } finally {
+      })
+      .finally(() => {
+        if (cancelled) return;
         setLoading(false);
-      }
-    }
+      });
 
-    void loadInitialData();
+    void fetchWatchlist(watchlistSymbols ?? undefined)
+      .then((watchlistItems) => {
+        if (cancelled) return;
+        setWatchlist(watchlistItems);
+        if (watchlistSymbols === null) {
+          setWatchlistSymbols(watchlistItems.map((item) => item.symbol));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setError("Watchlist data is temporarily unavailable; market analysis remains available.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setWatchlistReady(true);
+      });
+
+    return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => {
+    if (watchlistSymbols === null) return;
+    window.localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify(watchlistSymbols));
+  }, [watchlistSymbols]);
 
   useEffect(() => {
     window.localStorage.setItem(
@@ -236,6 +293,18 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
     let cancelled = false;
     setMarketSession(null);
     setMarketSessionError(null);
+
+    if (!filters.symbol.endsWith(".NS") && !filters.symbol.endsWith(".BO")) {
+      setMarketSession({
+        symbol: filters.symbol,
+        market: "Crypto markets",
+        asset_class: "crypto",
+        status: "OPEN",
+        is_open: true,
+        timezone: "UTC",
+      });
+      return () => { cancelled = true; };
+    }
 
     fetchMarketSession(filters.symbol)
       .then((session) => {
@@ -266,25 +335,32 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
   useEffect(() => {
     if (section !== "markets") {
       setChartStreamStatus("NOT_ACTIVE");
+      setChartLoading(false);
       return undefined;
     }
 
     let cancelled = false;
     setCandles([]);
+    setChartError(null);
     setChartLoading(true);
     fetchCandles(filters.symbol, chartInterval, 320)
       .then((chartCandles) => {
-        if (!cancelled) setCandles(chartCandles);
+        if (cancelled) return;
+        if (chartCandles.length === 0) {
+          setChartError("The market feed returned no candles for this interval.");
+          return;
+        }
+        setCandles(chartCandles);
       })
       .catch((chartError: unknown) => {
-        if (!cancelled) setError(chartError instanceof Error ? chartError.message : "Unable to load chart candles.");
+        if (!cancelled) setChartError(chartError instanceof Error ? chartError.message : "Unable to load chart candles.");
       })
       .finally(() => {
         if (!cancelled) setChartLoading(false);
       });
 
     return () => { cancelled = true; };
-  }, [section, filters.symbol, chartInterval]);
+  }, [section, filters.symbol, chartInterval, chartReload]);
 
   useEffect(() => {
     const trimmedQuery = searchQuery.trim();
@@ -371,6 +447,54 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
     setLivePrice(dashboard.market.last_price);
   }
 
+  async function handleRetryDashboard() {
+    setLoading(true);
+    setError(null);
+    try {
+      await refreshDashboard(filters);
+    } catch (retryError) {
+      setError(retryError instanceof Error ? retryError.message : "Failed to load terminal data.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleAddToWatchlist(symbol: string) {
+    if (!watchlistReady || watchlist.some((item) => item.symbol === symbol)) return;
+
+    setWatchlistUpdatingSymbols((current) => [...current, symbol]);
+    setError(null);
+    try {
+      const [item] = await fetchWatchlist([symbol]);
+      if (!item) {
+        throw new Error(`Market data is not available for ${symbol}; it was not added.`);
+      }
+
+      setWatchlist((current) => (
+        current.some((watchlistItem) => watchlistItem.symbol === symbol)
+          ? current
+          : [...current, item]
+      ));
+      setWatchlistSymbols((current) => {
+        const symbols = current ?? watchlist.map((watchlistItem) => watchlistItem.symbol);
+        return symbols.includes(symbol) ? symbols : [...symbols, symbol];
+      });
+      pushActionFeed(`${symbol} added to your watchlist.`, "info");
+    } catch (watchlistError) {
+      setError(watchlistError instanceof Error ? watchlistError.message : `Could not add ${symbol} to your watchlist.`);
+    } finally {
+      setWatchlistUpdatingSymbols((current) => current.filter((item) => item !== symbol));
+    }
+  }
+
+  function handleRemoveFromWatchlist(symbol: string) {
+    setWatchlist((current) => current.filter((item) => item.symbol !== symbol));
+    setWatchlistSymbols((current) => (
+      (current ?? watchlist.map((item) => item.symbol)).filter((item) => item !== symbol)
+    ));
+    pushActionFeed(`${symbol} removed from your watchlist.`, "info");
+  }
+
   async function handleSelectWatchlistSymbol(symbol: string) {
     const nextFilters = {
       ...filters,
@@ -380,6 +504,8 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
     setFilters(nextFilters);
     setSearchQuery("");
     setSearchResults([]);
+    setPlannedStopPrice("");
+    setPlannedTargetPrice("");
     setActionLoading(true);
     setMessage(null);
     setError(null);
@@ -414,7 +540,23 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
     }
 
     let buyScenarioEstimate: number | null = null;
+    let plannedStopRiskEstimate: number | null = null;
+    const parsedStopPrice = plannedStopPrice.trim() ? Number(plannedStopPrice) : Number.NaN;
+    const parsedTargetPrice = plannedTargetPrice.trim() ? Number(plannedTargetPrice) : undefined;
     if (action === "BUY") {
+      if (!Number.isFinite(parsedStopPrice) || parsedStopPrice <= 0) {
+        setError("Enter a planned stop below the current price before buying.");
+        return;
+      }
+      if (parsedStopPrice >= displayedPrice) {
+        setError("The planned stop must be below the current price for a long paper position.");
+        return;
+      }
+      if (parsedTargetPrice !== undefined && (!Number.isFinite(parsedTargetPrice) || parsedTargetPrice <= displayedPrice)) {
+        setError("The planned target must be above the current price.");
+        return;
+      }
+
       const existingPosition = summary?.positions.find(
         (position) => position.symbol === filters.symbol && position.strategy_name === filters.strategy && position.status === "OPEN",
       );
@@ -423,6 +565,22 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
       const projectedCost = existingQuantity * (existingPosition?.entry_price ?? 0) + parsedQuantity * displayedPrice;
       const averageEntryPrice = projectedQuantity > 0 ? projectedCost / projectedQuantity : displayedPrice;
       buyScenarioEstimate = estimatePracticeLoss(projectedQuantity, averageEntryPrice);
+      if (parsedStopPrice >= averageEntryPrice) {
+        setError("The planned stop must be below the projected average entry price.");
+        return;
+      }
+      if (parsedTargetPrice !== undefined && parsedTargetPrice <= averageEntryPrice) {
+        setError("The planned target must be above the projected average entry price.");
+        return;
+      }
+      plannedStopRiskEstimate = (averageEntryPrice - parsedStopPrice) * projectedQuantity;
+
+      if (plannedStopRiskEstimate > riskBudget) {
+        const warning = `This practice buy is blocked: the planned stop risk is about ${formatPracticeAmount(filters.symbol, plannedStopRiskEstimate)}, above your ${formatPracticeAmount(filters.symbol, riskBudget)} limit. Reduce the amount or move the stop closer.`;
+        setError(warning);
+        pushActionFeed(warning, "error");
+        return;
+      }
 
       if (buyScenarioEstimate > riskBudget) {
         const warning = `This practice buy is blocked: a ${PRACTICE_STRESS_MOVE_PCT}% price drop could mean about ${formatPracticeAmount(filters.symbol, buyScenarioEstimate)} loss, above your ${formatPracticeAmount(filters.symbol, riskBudget)} limit. Reduce the amount or change your limit.`;
@@ -435,6 +593,9 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
     const confirmationMessage = [
       action === "CLOSE" ? `Close the full paper position for ${filters.symbol}?` : `${action} ${parsedQuantity} of ${filters.symbol} in paper trading?`,
       `Strategy: ${filters.strategy}`,
+      plannedStopRiskEstimate === null
+        ? null
+        : `Planned loss at stop: about ${formatPracticeAmount(filters.symbol, plannedStopRiskEstimate)}.`,
       buyScenarioEstimate === null
         ? null
         : `2% price-drop scenario: about ${formatPracticeAmount(filters.symbol, buyScenarioEstimate)} simulated loss. Your practice limit is ${formatPracticeAmount(filters.symbol, riskBudget)}.`,
@@ -459,6 +620,8 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
         action,
         quantity: action === "CLOSE" ? undefined : parsedQuantity,
         risk_budget_amount: riskBudget,
+        stop_price: action === "BUY" ? parsedStopPrice : undefined,
+        target_price: action === "BUY" ? parsedTargetPrice : undefined,
         note: tradeNote.trim() || undefined,
       });
       await refreshDashboard(filters);
@@ -581,41 +744,53 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
   const projectedAveragePrice = projectedQuantity > 0 ? projectedCost / projectedQuantity : displayedPrice;
   const manualScenarioEstimate = estimatePracticeLoss(projectedQuantity, projectedAveragePrice);
   const riskBudgetNumber = Number(maxPracticeLoss);
+  const isEquitySymbol = filters.symbol.endsWith(".NS") || filters.symbol.endsWith(".BO");
+  const practiceCurrencyLabel = isEquitySymbol
+    ? "INR"
+    : ["USDT", "USDC", "BTC", "ETH"].find((currency) => filters.symbol.endsWith(currency)) ?? "quote units";
+  const validPlannedStop = Number.isFinite(Number(plannedStopPrice))
+    && Number(plannedStopPrice) > 0
+    && Number(plannedStopPrice) < displayedPrice;
+  const stopRiskPerUnit = validPlannedStop ? displayedPrice - Number(plannedStopPrice) : 0;
+  const stressRiskPerUnit = displayedPrice * PRACTICE_STRESS_MOVE_PCT / 100;
+  const riskSizingStep = isEquitySymbol ? 1 : 0.000001;
+  const rawRiskSizedQuantity = validPlannedStop && Number.isFinite(riskBudgetNumber) && riskBudgetNumber > 0
+    ? Math.min(riskBudgetNumber / stopRiskPerUnit, riskBudgetNumber / stressRiskPerUnit)
+    : 0;
+  const suggestedRiskQuantity = Math.floor((rawRiskSizedQuantity + Number.EPSILON) / riskSizingStep) * riskSizingStep;
+  const targetPriceNumber = Number(plannedTargetPrice);
+  const plannedRewardRiskRatio = validPlannedStop
+    && Number.isFinite(targetPriceNumber)
+    && targetPriceNumber > displayedPrice
+    ? (targetPriceNumber - displayedPrice) / stopRiskPerUnit
+    : null;
   const todayOpportunityCandidates = (watchlist.length ? [...watchlist] : [])
     .sort((a, b) => Math.abs(b.price_change_percent) - Math.abs(a.price_change_percent))
     .slice(0, 4)
-    .map((item) => {
-      const changeValue = Number(item.price_change_percent ?? 0);
-      const signalBias = changeValue >= 0 ? "Bullish" : "Cautious";
-      const rationale = changeValue >= 0
-        ? "Momentum is constructive and the move remains supported."
-        : "Trend is softer, so wait for confirmation before sizing up.";
-      return {
-        symbol: item.symbol,
-        market: item.market,
-        price: item.last_price,
-        change: changeValue,
-        bias: signalBias,
-        rationale,
-      };
-    });
+    .map((item) => ({
+      symbol: item.symbol,
+      market: item.market,
+      price: item.last_price,
+      change: Number(item.price_change_percent ?? 0),
+    }));
+  const visibleNotifications = actionFeed.slice(0, 3);
 
   if (section !== "markets") {
-    const sectionTitle: Record<Exclude<TerminalSection, "markets" | "portfolio">, string> = {
+    const sectionTitle: Record<Exclude<TerminalSection, "markets" | "portfolio" | "signals">, string> = {
       overview: "Overview",
       ai: "AI Intelligence",
       risk: "Risk",
       alerts: "Alerts",
       system: "System",
     };
-    const sectionDescriptions: Record<Exclude<TerminalSection, "markets" | "portfolio">, string> = {
+    const sectionDescriptions: Record<Exclude<TerminalSection, "markets" | "portfolio" | "signals">, string> = {
       overview: "A concise read on the selected market, model, and items that may need attention.",
       ai: "The trained weekly model, its explanation, and historical validation for the selected asset.",
       risk: "Market-risk and anomaly heuristics, quote conditions, and model-reported risk factors.",
       alerts: "Persisted paper-trading and strategy events for the selected asset.",
       system: "Observed API, model, database, and browser chart connection health.",
     };
-    const activeSection = section as Exclude<TerminalSection, "markets" | "portfolio">;
+    const activeSection = section as Exclude<TerminalSection, "markets" | "portfolio" | "signals">;
 
     return (
       <main className="mx-auto min-h-[calc(100vh-72px)] max-w-[1480px] px-4 py-7 sm:px-6 lg:px-8">
@@ -631,7 +806,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
           </div>
         </div>
 
-        {error ? <p role="alert" className="mb-4 rounded-xl border border-ruby/20 bg-ruby/5 px-4 py-3 text-sm text-ruby-700">{error}</p> : null}
+        {summary && error ? <p role="alert" className="mb-4 rounded-xl border border-ruby/20 bg-ruby/5 px-4 py-3 text-sm text-ruby-700">{error}</p> : null}
         {message ? <p role="status" className="mb-4 rounded-xl border border-leaf/20 bg-leaf/5 px-4 py-3 text-sm text-leaf-700">{message}</p> : null}
 
         {activeSection === "overview" ? (
@@ -662,7 +837,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
                 </button>
               </section>
               <section className="mt-5 grid gap-4 lg:grid-cols-[1fr_1.4fr]">
-                <Panel title="Today's Opportunity Watchlist" subtitle="Stocks the system is currently favoring based on the active market read and directional bias.">
+                <Panel title="Biggest Watchlist Moves" subtitle="Largest daily price changes in your watchlist. These are market observations, not trading signals.">
                   <div className="grid gap-3 sm:grid-cols-2">
                     {todayOpportunityCandidates.length ? todayOpportunityCandidates.map((candidate) => (
                       <button
@@ -678,9 +853,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
                           </span>
                         </div>
                         <p className="mt-2 text-xs uppercase tracking-[0.14em] text-ink/45">{candidate.market}</p>
-                        <p className="mt-3 text-2xl font-display text-ink">{formatRupees(candidate.price)}</p>
-                        <p className="mt-2 text-sm font-medium text-ink/70">{candidate.bias}</p>
-                        <p className="mt-1 text-xs leading-5 text-ink/55">{candidate.rationale}</p>
+                        <p className="mt-3 text-2xl font-display text-ink">{formatMarketPrice(candidate.price, candidate.symbol)}</p>
                       </button>
                     )) : (
                       <p className="text-sm text-ink/60">No opportunity list is available yet. Try refreshing market data.</p>
@@ -697,7 +870,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
                 </Panel>
               </section>
             </>
-          ) : <DataState loading={loading} error={error} />
+          ) : <DataState loading={loading} error={error} onRetry={() => void handleRetryDashboard()} />
         ) : null}
 
         {activeSection === "ai" ? (
@@ -722,34 +895,28 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
                 ) : <p className="text-sm text-ink/55">No backtest equity history is available.</p>}
               </Panel>
             </div>
-          ) : <DataState loading={loading} error={error} />
+          ) : <DataState loading={loading} error={error} onRetry={() => void handleRetryDashboard()} />
         ) : null}
 
-        {activeSection === "risk" ? (summary ? <RiskAnalysisPanel market={summary.market} outlook={summary.ai_outlook} monitoring={summary.monitoring} /> : <DataState loading={loading} error={error} />) : null}
+        {activeSection === "risk" ? (summary ? <RiskAnalysisPanel market={summary.market} outlook={summary.ai_outlook} monitoring={summary.monitoring} /> : <DataState loading={loading} error={error} onRetry={() => void handleRetryDashboard()} />) : null}
         {activeSection === "alerts" ? (
           <Panel title="Recent Alerts" subtitle="Persisted strategy and paper-trading events from the backend.">
-            {summary ? <AlertsList alerts={summary.alerts} /> : <DataState loading={loading} error={error} />}
+            {summary ? <AlertsList alerts={summary.alerts} /> : <DataState loading={loading} error={error} onRetry={() => void handleRetryDashboard()} />}
           </Panel>
         ) : null}
-        {activeSection === "system" ? (summary ? <SystemHealthPanel health={summary.monitoring.system_health} streamStatus={chartStreamStatus} /> : <DataState loading={loading} error={error} />) : null}
+        {activeSection === "system" ? (summary ? <SystemHealthPanel health={summary.monitoring.system_health} streamStatus={chartStreamStatus} /> : <DataState loading={loading} error={error} onRetry={() => void handleRetryDashboard()} />) : null}
       </main>
     );
   }
 
   return (
     <main className="mx-auto min-h-screen max-w-[1600px] px-4 py-6 sm:px-6 lg:px-8">
-      {actionFeed.slice(0, 3).length > 0 ? (
+      {visibleNotifications.length > 0 ? (
         <div role="region" aria-label="Notifications" aria-live="polite" className="fixed right-4 top-4 z-[100] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-3">
-          {actionFeed.slice(0, 3).map((entry) => (
+          {visibleNotifications.map((entry) => (
             <div
               key={entry.id}
-              className={`flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-soft backdrop-blur ${
-                entry.tone === "success"
-                  ? "border-leaf/50 bg-sage/95 text-leaf"
-                  : entry.tone === "error"
-                    ? "border-ruby/50 bg-red-50/95 text-ruby"
-                    : "border-ink/10 bg-sage/95 text-ink"
-              }`}
+              className="flex items-start gap-3 rounded-2xl border border-ink/10 bg-sage/95 px-4 py-3 text-ink shadow-soft backdrop-blur"
             >
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold">{entry.message}</p>
@@ -779,7 +946,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
         </button>
       </div>
 
-      {error ? <p className="mb-4 text-sm font-medium text-ruby-700">{error}</p> : null}
+      {summary && error ? <p className="mb-4 text-sm font-medium text-ruby-700">{error}</p> : null}
       {message ? <p className="mb-4 text-sm font-medium text-leaf-700">{message}</p> : null}
 
       <section className="grid gap-6 xl:grid-cols-[260px_minmax(0,1fr)_330px]">
@@ -790,8 +957,12 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
             searchQuery={searchQuery}
             searchResults={searchResults}
             searchLoading={searchLoading}
+            watchlistReady={watchlistReady}
+            updatingSymbols={watchlistUpdatingSymbols}
             onSearchQueryChange={setSearchQuery}
             onSelect={(symbol) => void handleSelectWatchlistSymbol(symbol)}
+            onAddToWatchlist={(symbol) => void handleAddToWatchlist(symbol)}
+            onRemoveFromWatchlist={handleRemoveFromWatchlist}
           />
         </Panel>
 
@@ -849,7 +1020,14 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
               </Suspense>
             ) : (
               <div role={chartLoading ? "status" : "alert"} className="grid h-[470px] place-items-center rounded-2xl border border-ink/8 bg-white/45 px-5 text-center text-sm text-ink/55">
-                {chartLoading ? "Loading chart history…" : error ? `Chart data unavailable: ${error}` : "No chart candles are available for this symbol and interval."}
+                <div>
+                  <p>{chartLoading ? "Loading chart history…" : chartError ? `Chart data unavailable: ${chartError}` : "No chart candles are available for this symbol and interval."}</p>
+                  {!chartLoading && chartError ? (
+                    <button onClick={() => setChartReload((attempt) => attempt + 1)} className="mt-3 rounded-lg border border-ink/15 bg-white px-4 py-2 font-semibold text-ink hover:border-leaf/50">
+                      Retry chart
+                    </button>
+                  ) : null}
+                </div>
               </div>
             )}
 
@@ -940,6 +1118,78 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
                 </span>
               </label>
 
+              <div className="space-y-3 rounded-2xl border border-leaf/20 bg-white/70 p-4">
+                <div>
+                  <p className="font-semibold text-ink">Plan the risk before entry</p>
+                  <p className="mt-1 text-xs leading-5 text-ink/55">
+                    Sizing uses the current quote and your practice loss limit. It also checks a {PRACTICE_STRESS_MOVE_PCT}% adverse-move scenario.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block text-sm text-ink/75">
+                    <span className="mb-2 block font-medium">Planned stop ({practiceCurrencyLabel})</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      value={plannedStopPrice}
+                      onChange={(event) => setPlannedStopPrice(event.target.value)}
+                      className="w-full rounded-2xl border border-ink/10 bg-white px-4 py-3 outline-none transition focus:border-leaf"
+                      placeholder="Below current price"
+                    />
+                  </label>
+                  <label className="block text-sm text-ink/75">
+                    <span className="mb-2 block font-medium">Target ({practiceCurrencyLabel}) · optional</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      value={plannedTargetPrice}
+                      onChange={(event) => setPlannedTargetPrice(event.target.value)}
+                      className="w-full rounded-2xl border border-ink/10 bg-white px-4 py-3 outline-none transition focus:border-leaf"
+                      placeholder="Above current price"
+                    />
+                  </label>
+                </div>
+                {validPlannedStop ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                    <div className="text-ink/70">
+                      <p>
+                        Suggested size: <span className="font-semibold text-ink">
+                          {isEquitySymbol
+                            ? suggestedRiskQuantity.toFixed(0)
+                            : suggestedRiskQuantity.toFixed(6).replace(/\.?0+$/, "")}
+                        </span>
+                      </p>
+                      <p className="mt-1 text-xs">
+                        Estimated stop risk at this size: {formatPracticeAmount(
+                          filters.symbol,
+                          suggestedRiskQuantity * stopRiskPerUnit,
+                        )}
+                        {plannedRewardRiskRatio !== null ? ` · Reward/risk ~ ${plannedRewardRiskRatio.toFixed(2)}x` : ""}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={suggestedRiskQuantity <= 0}
+                      onClick={() => setTradeQuantity(
+                        isEquitySymbol ? suggestedRiskQuantity.toFixed(0) : suggestedRiskQuantity.toFixed(6),
+                      )}
+                      className="rounded-full border border-leaf/30 bg-sage px-4 py-2 text-xs font-semibold text-ink transition hover:border-leaf disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Use suggested size
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-ink/55">Enter a stop below {formatMarketPrice(displayedPrice, filters.symbol)} to calculate a risk-sized amount.</p>
+                )}
+                <p className="text-xs leading-5 text-ink/50">
+                  The stop and target are saved as plan references only; this app does not execute stops. Gaps, fees, and slippage can increase losses.
+                </p>
+              </div>
+
               <label className="block text-sm text-ink/75">
                 <span className="mb-2 block font-medium">How many shares or coins?</span>
                 <input
@@ -971,6 +1221,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
                   value={tradeNote}
                   onChange={(event) => setTradeNote(event.target.value)}
                   rows={3}
+                  maxLength={250}
                   className="w-full rounded-2xl border border-ink/10 bg-sage px-4 py-3 outline-none transition focus:border-leaf"
                   placeholder="Optional: why are you trying this trade?"
                 />
@@ -1052,7 +1303,7 @@ export function DashboardPage({ section, onNavigate }: DashboardPageProps) {
         </div>
       </section>
 
-      {!summary ? <DataState loading={loading} error={error} /> : null}
+      {!summary ? <DataState loading={loading} error={error} onRetry={() => void handleRetryDashboard()} /> : null}
     </main>
   );
 }
@@ -1066,10 +1317,27 @@ function SummaryMetric({ label, value }: { label: string; value: string }) {
   );
 }
 
-function DataState({ loading, error }: { loading: boolean; error: string | null }) {
+function DataState({
+  loading,
+  error,
+  onRetry,
+}: {
+  loading: boolean;
+  error: string | null;
+  onRetry?: () => void;
+}) {
   return (
     <div role={error ? "alert" : "status"} className="rounded-2xl border border-ink/10 bg-white/70 p-6 text-sm text-ink/65">
       {loading ? "Loading market and analysis data…" : error ? `Data unavailable: ${error}` : "No dashboard data is available yet."}
+      {!loading && error && onRetry ? (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="ml-3 rounded-lg border border-ink/15 bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-leaf/50"
+        >
+          Retry
+        </button>
+      ) : null}
     </div>
   );
 }

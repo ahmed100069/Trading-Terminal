@@ -44,6 +44,10 @@ def create_database() -> None:
         "paper_positions": {
             "user_id": "VARCHAR(255)",
             "risk_budget_amount": "FLOAT",
+            "planned_stop_price": "FLOAT",
+            "planned_target_price": "FLOAT",
+            "planned_risk_amount": "FLOAT",
+            "review_note": "VARCHAR(1000)",
         },
         "alert_events": {"user_id": "VARCHAR(255)"},
     }

@@ -1,6 +1,24 @@
 import type { AuthResult, AuthService, AuthUser } from "./types";
 import { clearStoredSupabaseSession, setSessionPersistence, supabase } from "../lib/supabase";
 
+const AUTH_REQUEST_TIMEOUT_MS = 12_000;
+
+function withAuthTimeout<T>(promise: Promise<T>, timeoutMessage: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timeoutId = window.setTimeout(() => reject(new Error(timeoutMessage)), AUTH_REQUEST_TIMEOUT_MS);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timeoutId);
+        resolve(value);
+      },
+      (error) => {
+        window.clearTimeout(timeoutId);
+        reject(error);
+      },
+    );
+  });
+}
+
 function mapUser(user: { id: string; email?: string | null; user_metadata?: { full_name?: string | null; name?: string | null } } | null): AuthUser | null {
   if (!user) {
     return null;
@@ -23,7 +41,10 @@ export class SupabaseAuthService implements AuthService {
 
   async getCurrentUser(): Promise<AuthUser | null> {
     try {
-      const { data, error } = await this.getClient().auth.getUser();
+      const { data, error } = await withAuthTimeout(
+        this.getClient().auth.getUser(),
+        "Supabase session check timed out.",
+      );
       return error ? null : mapUser(data.user);
     } catch {
       return null;
@@ -33,12 +54,11 @@ export class SupabaseAuthService implements AuthService {
   async signInWithPassword(email: string, password: string, rememberMe: boolean): Promise<AuthResult> {
     try {
       const client = this.getClient();
-      const { error: signOutError } = await client.auth.signOut();
-      if (signOutError) {
-        return { user: null, error: signOutError.message };
-      }
       setSessionPersistence(rememberMe);
-      const { data, error } = await client.auth.signInWithPassword({ email, password });
+      const { data, error } = await withAuthTimeout(
+        client.auth.signInWithPassword({ email, password }),
+        "Sign-in is taking too long. Check your connection and try again.",
+      );
       if (error) {
         const message = error.code === "email_not_confirmed"
           ? "Confirm your email using the link we sent before signing in."

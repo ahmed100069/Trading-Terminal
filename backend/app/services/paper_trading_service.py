@@ -98,6 +98,30 @@ class PaperTradingService:
             projected_quantity = round(existing_quantity + quantity, 6)
             projected_cost = (position.entry_price * existing_quantity if position else 0.0) + current_price * quantity
             projected_entry_price = projected_cost / projected_quantity
+            planned_stop_price = request.stop_price if request.stop_price is not None else (
+                position.planned_stop_price if position else None
+            )
+            planned_target_price = request.target_price if request.target_price is not None else (
+                position.planned_target_price if position else None
+            )
+            if request.target_price is not None and planned_stop_price is None:
+                raise ValueError("A planned stop price is required when setting a target price.")
+            if planned_stop_price is not None:
+                if planned_stop_price >= projected_entry_price:
+                    raise ValueError("The planned stop must be below the average entry price for a long position.")
+                if planned_target_price is not None and planned_target_price <= projected_entry_price:
+                    raise ValueError("The planned target must be above the average entry price for a long position.")
+                planned_risk_amount = round(
+                    (projected_entry_price - planned_stop_price) * projected_quantity,
+                    2,
+                )
+                if planned_risk_amount > request.risk_budget_amount:
+                    raise ValueError(
+                        f"Planned loss at the stop is about {planned_risk_amount:.2f}, "
+                        f"above your practice limit of {request.risk_budget_amount:.2f}."
+                    )
+            else:
+                planned_risk_amount = None
             check_practice_risk_budget(
                 projected_quantity,
                 projected_entry_price,
@@ -114,6 +138,9 @@ class PaperTradingService:
                     entry_price=current_price,
                     current_price=current_price,
                     risk_budget_amount=request.risk_budget_amount,
+                    planned_stop_price=planned_stop_price,
+                    planned_target_price=planned_target_price,
+                    planned_risk_amount=planned_risk_amount,
                     entry_date=trade_date,
                     notes=request.note or "Opened manually from the trading terminal.",
                 )
@@ -129,6 +156,9 @@ class PaperTradingService:
                 position.quantity = updated_quantity
                 position.current_price = current_price
                 position.risk_budget_amount = request.risk_budget_amount
+                position.planned_stop_price = planned_stop_price
+                position.planned_target_price = planned_target_price
+                position.planned_risk_amount = planned_risk_amount
                 position.notes = request.note or "Added manually to the existing paper position."
                 summary = f"{symbol}: added {quantity} at {current_price:.2f}; new position size is {updated_quantity}"
                 alert_message = f"Manual paper BUY added to the open position for {symbol}."
@@ -473,6 +503,28 @@ class PaperTradingService:
 
         return [self._to_position_response(position) for position in positions]
 
+    def update_position_review(
+        self,
+        db: Session,
+        user_id: str,
+        position_id: int,
+        review_note: str,
+    ) -> PaperPositionResponse | None:
+        position = db.execute(
+            select(PaperPosition)
+            .where(PaperPosition.id == position_id)
+            .where(PaperPosition.user_id == user_id)
+        ).scalars().first()
+        if position is None:
+            return None
+        if position.status != "CLOSED":
+            raise ValueError("A trade review can only be saved after the position is closed.")
+
+        position.review_note = review_note.strip() or None
+        db.commit()
+        db.refresh(position)
+        return self._to_position_response(position)
+
     def get_trades(
         self,
         db: Session,
@@ -554,12 +606,24 @@ class PaperTradingService:
             entry_price=round(position.entry_price, 2),
             current_price=round(position.current_price, 2),
             risk_budget_amount=position.risk_budget_amount,
+            planned_stop_price=(
+                round(position.planned_stop_price, 6)
+                if position.planned_stop_price is not None
+                else None
+            ),
+            planned_target_price=(
+                round(position.planned_target_price, 6)
+                if position.planned_target_price is not None
+                else None
+            ),
+            planned_risk_amount=position.planned_risk_amount,
             entry_date=position.entry_date,
             exit_price=round(position.exit_price, 2) if position.exit_price is not None else None,
             exit_date=position.exit_date,
             realized_pnl=round(position.realized_pnl, 2) if position.realized_pnl is not None else None,
             unrealized_pnl=round(unrealized_pnl, 2),
             notes=position.notes,
+            review_note=position.review_note,
         )
 
     def _to_trade_response(self, trade: PaperTrade) -> PaperTradeResponse:

@@ -251,7 +251,13 @@ class ManualPaperTradeRequest(BaseModel):
     action: ManualTradeAction
     quantity: float | None = Field(default=None, gt=0)
     risk_budget_amount: float = Field(default=500.0, gt=0)
+    stop_price: float | None = Field(default=None, gt=0)
+    target_price: float | None = Field(default=None, gt=0)
     note: str | None = Field(default=None, max_length=250)
+
+
+class TradeReviewRequest(BaseModel):
+    review_note: str = Field(..., max_length=1000)
 
 
 class PaperPositionResponse(BaseModel):
@@ -263,12 +269,16 @@ class PaperPositionResponse(BaseModel):
     entry_price: float
     current_price: float
     risk_budget_amount: float | None = None
+    planned_stop_price: float | None = None
+    planned_target_price: float | None = None
+    planned_risk_amount: float | None = None
     entry_date: date
     exit_price: float | None = None
     exit_date: date | None = None
     realized_pnl: float | None = None
     unrealized_pnl: float
     notes: str | None = None
+    review_note: str | None = None
 
 
 class PaperTradeResponse(BaseModel):

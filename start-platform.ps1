@@ -52,12 +52,11 @@ Start-Process powershell -ArgumentList @(
 ) -WorkingDirectory $backendDir
 
 Write-Host "Starting frontend on http://localhost:5173..."
-$nodePath = (Get-Command node -ErrorAction Stop).Source
-$viteEntrypoint = Join-Path $frontendDir "node_modules\vite\bin\vite.js"
-if (-not (Test-Path $viteEntrypoint)) {
+$npmCommand = Get-Command npm.cmd -ErrorAction Stop
+if (-not (Test-Path (Join-Path $frontendDir "node_modules\vite\bin\vite.js"))) {
     throw "Vite is not installed. Run npm install in $frontendDir first."
 }
-Start-Process -FilePath $nodePath -ArgumentList @($viteEntrypoint) -WorkingDirectory $frontendDir
+Start-Process -FilePath $npmCommand.Source -ArgumentList @("run", "dev") -WorkingDirectory $frontendDir
 
 Write-Host ""
 Write-Host "Platform is starting..."

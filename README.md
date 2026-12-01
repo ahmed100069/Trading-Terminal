@@ -47,14 +47,17 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 ### Backend
 - `backend/main.py`: FastAPI app setup and router registration.
 - `backend/app/services/market_data_service.py`: Kraken REST integration for crypto overview, candles, weekly bars, order book, recent trades, and watchlist data; Yahoo Finance for Indian equities.
+- `backend/app/services/market_data_providers.py`: replaceable daily-universe providers for TejHQ NSE/BSE EOD history and Binance public spot candles.
+- `backend/app/services/signal_scanner_service.py`: daily rules-based scanner, evidence, coverage, and persisted scan status.
 - `backend/app/strategies/`: modular weekly strategies.
 - `backend/app/backtesting/engine.py`: readable weekly simulation engine.
 - `backend/app/services/paper_trading_service.py`: paper-trading sync, alerts, and database persistence.
 - `backend/app/api/`: thin API routes that call services.
 
 ### Frontend
-- `frontend/src/App.tsx`: application shell, responsive navigation, and deep-link routes (`/overview`, `/markets`, `/ai`, `/risk`, `/alerts`, `/system`, `/portfolio`).
+- `frontend/src/App.tsx`: application shell, responsive navigation, and deep-link routes (`/overview`, `/markets`, `/signals`, `/ai`, `/risk`, `/alerts`, `/system`, `/portfolio`).
 - `frontend/src/pages/DashboardPage.tsx`: shared market-analysis state rendered in focused Overview, Markets, AI, Risk, Alerts, and System sections.
+- `frontend/src/pages/SignalsPage.tsx`: daily signal results, provider freshness, and visible missing/failed symbols.
 - `frontend/src/pages/PortfolioPage.tsx`: paper-trading ledger and performance summary.
 - `frontend/src/components/LiveCandlestickChart.tsx`: TradingView Lightweight Charts integration with live Binance WebSocket updates.
 - `frontend/src/components/WatchlistPanel.tsx`: market selector.
@@ -65,7 +68,7 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 ## Main Features
 
 ### Live market terminal
-- Watchlist of major USD quoted crypto pairs plus Indian equities.
+- Search and add/remove crypto pairs and Indian equities in a browser-persisted watchlist.
 - Live candlestick chart with interval switching.
 - Live price display.
 - Optional order book and recent public trade details for crypto pairs.
@@ -74,6 +77,15 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 - Moving Average Crossover.
 - RSI strategy.
 - 12-week Momentum.
+
+### Daily signals
+- Daily scan of NSE/BSE instruments in the latest TejHQ bhavcopy and Binance Spot symbols currently trading.
+- BUY/SELL require aligned 20/50-day trend, 20-day momentum, and 14-day RSI checks; otherwise the result is WAIT or INSUFFICIENT_DATA.
+- Every result includes its data date, source, and indicator evidence. Failed requests and symbols without usable history remain visible.
+- The first scan runs when the Signals page is opened; the free web service does not promise a background daily schedule.
+- No signal automatically creates a paper or live order. The endpoint and paper-trading APIs remain authenticated.
+- TejHQ states its exchange data is free for personal/research use; its code's MIT license does not license the underlying data or grant redistribution rights. Do not expose this feed as a public/commercial data service without exchange permission.
+- Yahoo/yfinance is an optional, rate-limited fallback, disabled by default. Enable `YFINANCE_FALLBACK_ENABLED=true` only for personal use consistent with Yahoo's current terms.
 
 ### Backtesting
 - Weekly simulation using closed Kraken weekly candles for crypto and Yahoo Finance weekly bars for Indian equities.
@@ -85,6 +97,7 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 ### Paper trading
 - Database-backed simulated positions and trades (SQLite locally; PostgreSQL in production).
 - Fractional crypto quantity support.
+- Manual paper trades support stop/target planning, server-validated risk sizing, and post-close review notes. Stops are planning references only; the app does not execute them.
 - Console or email alerts.
 
 ## API Overview
@@ -103,6 +116,8 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 - `GET /api/paper-trading/trades`
 - `GET /api/paper-trading/alerts`
 - `GET /api/dashboard/summary` (includes AI outlook, risk proxies, and observed system health)
+- `GET /api/signals/latest` (authenticated, includes provider timestamps, results, and failures)
+- `POST /api/signals/scan` (authenticated, starts or returns the current once-per-day scan)
 
 ## Project Structure
 
@@ -133,10 +148,10 @@ A multi-asset trading workspace for market charts, weekly strategy analysis, exp
 
 - **Backend:** Python, FastAPI, Uvicorn
 - **Database:** SQLite via SQLAlchemy
-- **Data processing:** pandas
+- **Data processing:** pandas and PyArrow
 - **API client:** httpx
 - **Frontend:** React, TypeScript, Vite, Tailwind CSS
-- **Market data:** Kraken REST for crypto analysis, Binance WebSocket for live charts, and Yahoo Finance for Indian equities
+- **Market data:** TejHQ free EOD dataset/API for daily Indian-equity scans; Binance public REST candles for daily crypto scans; existing Kraken/Yahoo chart integrations are retained
 - **Architecture:** full-stack API + route-aware SPA with shared market-analysis data and service/strategy layers
 
 ## How To Run
